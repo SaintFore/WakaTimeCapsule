@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -9,7 +10,47 @@ import (
 	"os"
 
 	"github.com/joho/godotenv"
+	_ "github.com/mattn/go-sqlite3"
 )
+
+func initDB(filepath string) *sql.DB {
+	db, err := sql.Open("sqlite3", filepath)
+	if err != nil {
+		panic(err)
+	}
+	err = db.Ping()
+	if err != nil {
+		panic(err)
+	}
+	createTableSQL := `CREATE TABLE IF  not exists days (
+	date TEXT PRIMARY KEY,
+	text TEXT,
+	total_seconds FLOAT
+	);`
+	_, err = db.Exec(createTableSQL)
+	if err != nil {
+		panic(err)
+	}
+	return db
+}
+
+func insertDayData(db *sql.DB, date string, text string, totalSeconds float64) error {
+	insertSQL := `INSERT INTO days (date, text, total_seconds) VALUES (?, ?, ?) on conflict(date) do update set text=excluded.text, total_seconds=excluded.total_seconds;`
+	_, err := db.Exec(insertSQL, date, text, totalSeconds)
+	return err
+}
+
+func getDayData(db *sql.DB, date string) (string, float64, error) {
+	var text string
+	var totalSeconds float64
+	getDaySQL := `SELECT text, total_seconds FROM days WHERE date = ?`
+	row := db.QueryRow(getDaySQL, date)
+	err := row.Scan(&text, &totalSeconds)
+	if err != nil {
+		return "", 0, err
+	}
+	return text, totalSeconds, nil
+}
 
 type Languages struct {
 	Name         string  `json:"name"`
@@ -95,4 +136,18 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
+
+	db := initDB("wakatime.db")
+	defer func() { _ = db.Close() }()
+	dtext := respData.Data[0].GrandTotal.Text
+	dtotalSeconds := respData.Data[0].GrandTotal.TotalSeconds
+	err = insertDayData(db, date, dtext, dtotalSeconds)
+	if err != nil {
+		panic(err)
+	}
+	text, totalSeconds, err := getDayData(db, date)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Printf("总共时间为: %v, 秒数为: %v", text, totalSeconds)
 }
