@@ -22,11 +22,22 @@ func initDB(filepath string) *sql.DB {
 	if err != nil {
 		panic(err)
 	}
-	createTableSQL := `CREATE TABLE IF  not exists days (
+	createTableSQL := `
+	CREATE TABLE IF NOT EXISTS days (
 	date TEXT PRIMARY KEY,
+	total_seconds REAL,
+	text TEXT
+	);
+	CREATE TABLE IF NOT EXISTS languages (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	date TEXT,
+	name TEXT,
+	total_seconds REAL,
 	text TEXT,
-	total_seconds FLOAT
-	);`
+	percent REAL,
+	FOREIGN KEY(date) REFERENCES days(date)
+	);
+	`
 	_, err = db.Exec(createTableSQL)
 	if err != nil {
 		panic(err)
@@ -34,16 +45,49 @@ func initDB(filepath string) *sql.DB {
 	return db
 }
 
-func insertDayData(db *sql.DB, date string, text string, totalSeconds float64) error {
-	insertSQL := `INSERT INTO days (date, text, total_seconds) VALUES (?, ?, ?) on conflict(date) do update set text=excluded.text, total_seconds=excluded.total_seconds;`
-	_, err := db.Exec(insertSQL, date, text, totalSeconds)
-	return err
+func saveDataWithTx(db *sql.DB, date string, summary GrandTotal, languages []Languages) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	upsertSQL := `
+	INSERT INTO days (date, text, total_seconds) 
+	VALUES (?, ?, ?) 
+	ON CONFLICT(date) DO UPDATE SET 
+	text = excluded.text, 
+	total_seconds = excluded.total_seconds;
+	`
+	deleteLanguages := `
+	DELETE FROM languages WHERE date = ?
+	`
+	insertLangeuages := `
+	INSERT INTO languages (date, name, total_seconds, text, percent) 
+	VALUES (?, ?, ?, ?, ?)
+	`
+	_, err = tx.Exec(upsertSQL, date, summary.Text, summary.TotalSeconds)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(deleteLanguages, date)
+	if err != nil {
+		return err
+	}
+	for _, lang := range languages {
+		_, err = tx.Exec(insertLangeuages, date, lang.Name, lang.TotalSeconds, lang.Text, lang.Percent)
+		if err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func getDayData(db *sql.DB, date string) (string, float64, error) {
 	var text string
 	var totalSeconds float64
-	getDaySQL := `SELECT text, total_seconds FROM days WHERE date = ?`
+	getDaySQL := `
+	SELECT text, total_seconds FROM days WHERE date = ?
+	`
 	row := db.QueryRow(getDaySQL, date)
 	err := row.Scan(&text, &totalSeconds)
 	if err != nil {
@@ -139,9 +183,7 @@ func main() {
 
 	db := initDB("wakatime.db")
 	defer func() { _ = db.Close() }()
-	dtext := respData.Data[0].GrandTotal.Text
-	dtotalSeconds := respData.Data[0].GrandTotal.TotalSeconds
-	err = insertDayData(db, date, dtext, dtotalSeconds)
+	err = saveDataWithTx(db, date, respData.Data[0].GrandTotal, respData.Data[0].Languages)
 	if err != nil {
 		panic(err)
 	}
